@@ -265,6 +265,27 @@ Training and inference procedures vary significantly by architecture. Please ref
 
 ## Miscellaneous
 
+### AMD ROCm / RDNA3 fork notes
+
+This fork (`rocm-nan-fix-minimal` branch) carries minimal, targeted fixes for
+AMD ROCm (RDNA3 / gfx1100, tested on a 20 GB RX 7900 XTX-class GPU) stability
+and memory bugs encountered while training Wan 2.2 LoRAs:
+
+- Explicit contiguity in cross-attention / head projections to bypass ROCm
+  implicit-broadcast and MIOpen GEMM workspace corruption (NaN poisoning)
+- RoPE with float32 complex arithmetic and fused `WanRMSNorm`
+- Head-chunked split-attention and FP8 fast dequantization paths for lower VRAM use
+- FP8 quantized activation checkpointing (e4m3/e5m2) via a custom autograd function
+- Offload event reuse + pinned-memory transfer optimizations
+- Graceful training interruption with deterministic mid-epoch resumption
+  (sentinel file `output/.stop_training`, state saved at step boundaries)
+- `--split_attn` CLI flag for `wan_generate_video.py`, boundary latent caching,
+  batch overrides, and VAE instance reuse across batch video decoding
+
+The full investigation history is documented in
+[docs/ROCM_WORKAROUND_CHANGELOG.md](./docs/ROCM_WORKAROUND_CHANGELOG.md),
+which correlates each fix iteration with trainer log versions.
+
 ### SageAttention Installation
 
 sdbsd has provided a Windows-compatible SageAttention implementation and pre-built wheels here:  https://github.com/sdbds/SageAttention-for-windows. After installing triton, if your Python, PyTorch, and CUDA versions match, you can download and install the pre-built wheel from the [Releases](https://github.com/sdbds/SageAttention-for-windows/releases) page. Thanks to sdbsd for this contribution.

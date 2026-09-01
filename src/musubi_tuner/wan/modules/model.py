@@ -146,6 +146,7 @@ class WanRMSNorm(nn.Module):
         return self._norm(x.float()).type_as(x) * self.weight.to(x.dtype)
 
     def _norm(self, x):
+        x = x.contiguous()
         return x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + self.eps)
 
     # def forward(self, x):
@@ -220,9 +221,9 @@ class WanSelfAttention(nn.Module):
         # del x
         # query, key, value function
 
-        q = self.q(x)
-        k = self.k(x)
-        v = self.v(x)
+        q = self.q(x).contiguous()
+        k = self.k(x).contiguous()
+        v = self.v(x).contiguous()
         del x
         q = self.norm_q(q)
         k = self.norm_k(k)
@@ -239,7 +240,7 @@ class WanSelfAttention(nn.Module):
         )
 
         # output
-        x = x.flatten(2)
+        x = x.flatten(2).contiguous()
         x = self.o(x)
         return x
 
@@ -276,7 +277,7 @@ class WanCrossAttention(WanSelfAttention):
         x = flash_attention(qkv, k_lens=context_lens, attn_mode=self.attn_mode, split_attn=self.split_attn)
 
         # output
-        x = x.flatten(2)
+        x = x.flatten(2).contiguous()
         x = self.o(x)
         return x
 
@@ -336,6 +337,7 @@ class WanI2VCrossAttention(WanSelfAttention):
             x += img_x
         del img_x
 
+        x = x.contiguous()
         x = self.o(x)
         return x
 
@@ -418,18 +420,20 @@ class WanAttentionBlock(nn.Module):
 
             # self-attention
             # y = self.self_attn((self.norm1(x).float() * (1 + e[1]) + e[0]).to(org_dtype), seq_lens, grid_sizes, freqs)
-            y = self.self_attn(torch.addcmul(e[0], self.norm1(x).float(), (1 + e[1])).to(org_dtype), seq_lens, grid_sizes, freqs)
+            sa_in = torch.addcmul(e[0], self.norm1(x).float(), (1 + e[1])).to(org_dtype).contiguous()
+            y = self.self_attn(sa_in, seq_lens, grid_sizes, freqs)
             # x = (x + y.to(torch.float32) * e[2]).to(org_dtype)
-            x = torch.addcmul(x, y.to(torch.float32), e[2]).to(org_dtype)
+            x = torch.addcmul(x, y.to(torch.float32), e[2]).to(org_dtype).contiguous()
             del y
 
             # cross-attention & ffn
             x = x + self.cross_attn(self.norm3(x), context, context_lens)
             del context
             # y = self.ffn((self.norm2(x).float() * (1 + e[4]) + e[3]).to(org_dtype))
-            y = self.ffn(torch.addcmul(e[3], self.norm2(x).float(), (1 + e[4])).to(org_dtype))
+            ffn_in = torch.addcmul(e[3], self.norm2(x).float(), (1 + e[4])).to(org_dtype).contiguous()
+            y = self.ffn(ffn_in)
             # x = (x + y.to(torch.float32) * e[5]).to(org_dtype)
-            x = torch.addcmul(x, y.to(torch.float32), e[5]).to(org_dtype)
+            x = torch.addcmul(x, y.to(torch.float32), e[5]).to(org_dtype).contiguous()
             del y
         else:  # For Wan2.2
             e = self.modulation.to(torch.float32) + e
@@ -440,20 +444,20 @@ class WanAttentionBlock(nn.Module):
             # y = self.self_attn(
             #     (self.norm1(x).float() * (1 + e[1].squeeze(2)) + e[0].squeeze(2)).to(org_dtype), seq_lens, grid_sizes, freqs
             # )
-            y = self.self_attn(
-                torch.addcmul(e[0].squeeze(2), self.norm1(x).float(), (1 + e[1].squeeze(2))).to(org_dtype), seq_lens, grid_sizes, freqs
-            )
+            sa_in = torch.addcmul(e[0].squeeze(2), self.norm1(x).float(), (1 + e[1].squeeze(2))).to(org_dtype).contiguous()
+            y = self.self_attn(sa_in, seq_lens, grid_sizes, freqs)
             # x = (x + y.to(torch.float32) * e[2].squeeze(2)).to(org_dtype)
-            x = torch.addcmul(x, y.to(torch.float32), e[2].squeeze(2)).to(org_dtype)
+            x = torch.addcmul(x, y.to(torch.float32), e[2].squeeze(2)).to(org_dtype).contiguous()
             del y
 
             # cross-attention & ffn
             x = x + self.cross_attn(self.norm3(x), context, context_lens)
             del context
             # y = self.ffn((self.norm2(x).float() * (1 + e[4].squeeze(2)) + e[3].squeeze(2)).to(org_dtype))
-            y = self.ffn(torch.addcmul(e[3].squeeze(2), self.norm2(x).float(), (1 + e[4].squeeze(2))).to(org_dtype))
+            ffn_in = torch.addcmul(e[3].squeeze(2), self.norm2(x).float(), (1 + e[4].squeeze(2))).to(org_dtype).contiguous()
+            y = self.ffn(ffn_in)
             # x = (x + y.to(torch.float32) * e[5].squeeze(2)).to(org_dtype)
-            x = torch.addcmul(x, y.to(torch.float32), e[5].squeeze(2)).to(org_dtype)
+            x = torch.addcmul(x, y.to(torch.float32), e[5].squeeze(2)).to(org_dtype).contiguous()
             del y
 
         return x
@@ -491,15 +495,16 @@ class Head(nn.Module):
             x(Tensor): Shape [B, L, C]
             e(Tensor): Shape [B, C] for 2.1, [B, L, 6, C] for 2.2
         """
+        org_dtype = x.dtype
         assert e.dtype == torch.float32
         if self.model_version == "2.1":
             e = (self.modulation.to(torch.float32) + e.unsqueeze(1)).chunk(2, dim=1)
             # x = self.head(self.norm(x) * (1 + e[1]) + e[0])
-            x = self.head(torch.addcmul(e[0], self.norm(x), (1 + e[1])))
+            x = self.head(torch.addcmul(e[0], self.norm(x).float(), (1 + e[1])).to(org_dtype))
         else:  # For Wan2.2
             e = (self.modulation.unsqueeze(0).to(torch.float32) + e.unsqueeze(2)).chunk(2, dim=2)
             # x = self.head(self.norm(x) * (1 + e[1].squeeze(2)) + e[0].squeeze(2))
-            x = self.head(torch.addcmul(e[0].squeeze(2), self.norm(x), (1 + e[1].squeeze(2))))
+            x = self.head(torch.addcmul(e[0].squeeze(2), self.norm(x).float(), (1 + e[1].squeeze(2))).to(org_dtype))
 
         return x
 

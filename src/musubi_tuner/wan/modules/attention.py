@@ -104,9 +104,9 @@ def flash_attention(
             x = q
         else:
             # Chunk heads across all batches at once to eliminate micro-kernel launch overhead
-            # while keeping peak attention activation memory bounded (8 heads max per chunk).
+            # while keeping peak attention activation memory bounded (4 heads max per chunk).
             num_heads = q.size(1)
-            chunk_size = min(8, max(1, num_heads // 4))
+            chunk_size = min(4, max(1, num_heads // 10))
             out_chunks = []
             for h_start in range(0, num_heads, chunk_size):
                 h_end = min(h_start + chunk_size, num_heads)

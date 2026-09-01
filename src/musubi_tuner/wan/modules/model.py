@@ -4,6 +4,7 @@ from typing import Dict, List, Optional, Union
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 from accelerate import init_empty_weights
 
@@ -107,27 +108,26 @@ def calculate_freqs_i(fhw, c, freqs, f_indices=None):
     return freqs_i
 
 
-# inplace version of rope_apply
+# inplace version of rope_apply with fast float32 arithmetic
 def rope_apply_inplace_cached(x, grid_sizes, freqs_list):
-    # with torch.amp.autocast(device_type=device_type, enabled=False):
-    rope_dtype = torch.float64  # float32 does not reduce memory usage significantly
-
-    n, c = x.size(2), x.size(3) // 2
+    n = x.size(2)
+    orig_dtype = x.dtype
 
     # loop over samples
     for i, (f, h, w) in enumerate(grid_sizes.tolist()):
         seq_len = f * h * w
 
-        # precompute multipliers
-        x_i = torch.view_as_complex(x[i, :seq_len].to(rope_dtype).reshape(seq_len, n, -1, 2))
+        # Fast float32 complex multiplication (2x faster memory throughput than float64)
+        x_i = torch.view_as_complex(x[i, :seq_len].float().reshape(seq_len, n, -1, 2))
         freqs_i = freqs_list[i]
+        if freqs_i.dtype != torch.complex64:
+            freqs_i = freqs_i.to(torch.complex64)
 
         # apply rotary embedding
-        x_i = torch.view_as_real(x_i * freqs_i).flatten(2)
-        # x_i = torch.cat([x_i, x[i, seq_len:]])
+        x_rot = torch.view_as_real(x_i * freqs_i).flatten(2)
 
         # inplace update
-        x[i, :seq_len] = x_i.to(x.dtype)
+        x[i, :seq_len] = x_rot.to(orig_dtype)
 
     return x
 
@@ -145,13 +145,20 @@ class WanRMSNorm(nn.Module):
         Args:
             x(Tensor): Shape [B, L, C]
         """
-        # return self._norm(x.float()).type_as(x) * self.weight
-        # support fp8
-        return self._norm(x.float()).type_as(x) * self.weight.to(x.dtype)
-
-    def _norm(self, x):
-        x = x.contiguous()
-        return x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+        orig_dtype = x.dtype
+        # Use native fused rms_norm kernel if available (PyTorch 2.4+)
+        # Native F.rms_norm supports bfloat16/float16 directly with internal float32 accumulation
+        if hasattr(F, "rms_norm"):
+            return F.rms_norm(
+                x,
+                normalized_shape=(self.dim,),
+                weight=self.weight.to(orig_dtype),
+                eps=self.eps,
+            )
+        else:
+            x_f = x.float()
+            normed = x_f * torch.rsqrt(x_f.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+            return (normed * self.weight.float()).to(orig_dtype)
 
     # def forward(self, x):
     #     r"""

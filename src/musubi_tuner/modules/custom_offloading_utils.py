@@ -18,7 +18,7 @@ def _clean_memory_on_device(device: torch.device):
 
     # device may "cuda" or "cuda:0", so we need to check the type of device
     if device.type == "cuda":
-        torch.cuda.empty_cache()
+        pass # torch.cuda.empty_cache()
     if device.type == "xpu":
         torch.xpu.empty_cache()
     if device.type == "mps":
@@ -596,7 +596,11 @@ class _DirectCopier:
             if self.debug:
                 ev_b.record(self.copy_stream)
                 self._xfer[key] = (ev_a, ev_b)
-        self._events[key] = self.copy_stream.record_event()
+        ev = self._events.get(key)
+        if ev is None:
+            ev = torch.cuda.Event()
+            self._events[key] = ev
+        ev.record(self.copy_stream)
 
     def wait(self, key):
         """Return the H2D-completion event for ``key`` (None if nothing is in flight for it)."""
@@ -650,7 +654,7 @@ class _StagedCopier:
     def _ensure_staging(self, nbytes: int):
         if self._staging is None:
             self._staging = [torch.empty(nbytes, dtype=torch.uint8).pin_memory(device=self.device) for _ in range(self.num_staging)]
-            self._staging_free = [None] * self.num_staging
+            self._staging_free = [torch.cuda.Event() for _ in range(self.num_staging)]
 
     def _run(self, dst_flat: torch.Tensor, src_flat: torch.Tensor, gate_event):
         # runs on the worker thread: pageable->pinned memcpy, then enqueue the async pinned->device H2D
@@ -675,8 +679,8 @@ class _StagedCopier:
             dst_flat.copy_(staging, non_blocking=True)  # pinned -> device, async
             if self.debug:
                 ev_b.record(self.copy_stream)
-            done = self.copy_stream.record_event()  # H2D complete == this staging buffer is free again
-        self._staging_free[idx] = done
+            done = self._staging_free[idx]
+            done.record(self.copy_stream)
         return done, (ev_a, ev_b)
 
     def submit(self, key, dst_flat: torch.Tensor, src_flat: torch.Tensor, gate_event=None):
@@ -977,7 +981,7 @@ class LoRAStreamOffloader:
         # reset transfer state and preload the first B streaming blocks. in_slot deliberately survives:
         # after a completed backward pass the ring already holds ranks 0..B-1, so these loads become
         # no-op rebinds (see _load) instead of redundant cold-start transfers.
-        self.free_event = [None] * self.B
+        self.free_event = [torch.cuda.Event() for _ in range(self.B)]
         self.copier.reset()
         for k in range(self.B):
             self._load(k, k)
@@ -1027,7 +1031,7 @@ class LoRAStreamOffloader:
         if self.S == 0 or not self.is_stream[block_idx]:
             return
         j = self.rank[block_idx]
-        self.free_event[j % self.B] = torch.cuda.current_stream().record_event()
+        self.free_event[j % self.B].record(torch.cuda.current_stream())
         if j + self.B < self.S:
             self._load(j + self.B, (j + self.B) % self.B, "fwd")  # same slot as rank j; evicts rank j
         elif self.forward_only and j == self.S - 1 and self.S > self.B:
@@ -1048,7 +1052,7 @@ class LoRAStreamOffloader:
             if prefetch:
                 # consumed block_index in backward: free its slot and prefetch B streaming-slots behind
                 j = self.rank[block_index]
-                self.free_event[j % self.B] = torch.cuda.current_stream().record_event()
+                self.free_event[j % self.B].record(torch.cuda.current_stream())
                 if j - self.B >= 0:
                     self._load(j - self.B, (j - self.B) % self.B, "bwd")  # same slot as rank j; evicts rank j
             if wait_prev:

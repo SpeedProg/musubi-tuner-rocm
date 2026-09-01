@@ -141,3 +141,33 @@ def test_fast_fp8_linear_forward_patch():
     assert out.dtype == torch.bfloat16
     assert not torch.isnan(out).any()
 
+
+def test_fast_rope_apply_inplace():
+    from musubi_tuner.wan.modules.model import rope_apply_inplace_cached
+
+    torch.manual_seed(42)
+    b, s, n, d = 1, 64, 40, 64
+    x = torch.randn(b, s, n, d * 2, dtype=torch.bfloat16)
+    grid_sizes = torch.tensor([[4, 4, 4]], dtype=torch.long)
+    freqs = torch.polar(torch.ones(s, 1, d), torch.randn(s, 1, d))
+
+    out = rope_apply_inplace_cached(x, grid_sizes, [freqs])
+    assert out.shape == (b, s, n, d * 2)
+    assert out.dtype == torch.bfloat16
+    assert not torch.isnan(out).any()
+
+
+def test_wan_rmsnorm():
+    from musubi_tuner.wan.modules.model import WanRMSNorm
+
+    torch.manual_seed(42)
+    dim = 5120
+    norm = WanRMSNorm(dim=dim, eps=1e-6)
+    x = torch.randn(1, 32, dim, dtype=torch.bfloat16)
+
+    out = norm(x)
+    assert out.shape == x.shape
+    assert out.dtype == torch.bfloat16
+    assert not torch.isnan(out).any()
+
+

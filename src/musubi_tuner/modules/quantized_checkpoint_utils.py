@@ -41,6 +41,34 @@ def _get_fp8_dtype(dtype_str: str) -> torch.dtype:
     return _FP8_DTYPES[dtype_str]
 
 
+class QuantizeActivationFP8(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, tensor: torch.Tensor, fp8_dtype: torch.dtype):
+        ctx.orig_dtype = tensor.dtype
+        with torch.no_grad():
+            amax = tensor.abs().float().max().clamp(min=1e-12)
+            if fp8_dtype == torch.float8_e4m3fn:
+                fp8_max = 448.0
+            else:
+                fp8_max = 57344.0
+            
+            scale = amax / fp8_max
+            fp8_tensor = (tensor.float() / scale.clamp(min=1e-12)).to(fp8_dtype)
+            scale_f32 = scale.to(torch.float32)
+            
+        ctx.save_for_backward(scale_f32)
+        return fp8_tensor, scale_f32
+
+    @staticmethod
+    def backward(ctx, grad_fp8_tensor, grad_scale_f32):
+        scale_f32, = ctx.saved_tensors
+        grad_tensor = None
+        if ctx.needs_input_grad[0]:
+            grad_tensor = grad_fp8_tensor.float() / scale_f32
+            grad_tensor = grad_tensor.to(ctx.orig_dtype)
+        return grad_tensor, None
+
+
 def quantize_activation(tensor: torch.Tensor, fp8_dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-tensor quantization of a float tensor to FP8.
 
@@ -52,17 +80,7 @@ def quantize_activation(tensor: torch.Tensor, fp8_dtype: torch.dtype) -> tuple[t
         Tuple of (fp8_tensor, scale) where scale is a scalar float32 tensor.
         Reconstruct original with: fp8_tensor.to(orig_dtype) * scale
     """
-    # Compute per-tensor scale to fill the FP8 range
-    amax = tensor.abs().float().max().clamp(min=1e-12)
-
-    if fp8_dtype == torch.float8_e4m3fn:
-        fp8_max = torch.finfo(torch.float8_e4m3fn).max  # 448.0
-    else:
-        fp8_max = torch.finfo(torch.float8_e5m2).max    # 57344.0
-
-    scale = amax / fp8_max  # scalar: multiply fp8 by this to recover original magnitude
-    fp8_tensor = (tensor.float() / scale.clamp(min=1e-12)).to(fp8_dtype)
-    return fp8_tensor, scale.to(torch.float32)
+    return QuantizeActivationFP8.apply(tensor, fp8_dtype)
 
 
 def dequantize_activation(fp8_tensor: torch.Tensor, scale: torch.Tensor, target_dtype: torch.dtype) -> torch.Tensor:
@@ -207,3 +225,42 @@ def create_fp8_cpu_offloading_wrapper(func: Callable, device: torch.device, fp8_
         return checkpoint(inner_flat, *tuple(quantized_cpu), *tuple(scales_cpu), use_reentrant=False)
 
     return wrapper
+
+import contextlib
+
+@contextlib.contextmanager
+def fp8_cpu_offload_saved_tensors(fp8_dtype_str="e4m3", device=None):
+    fp8_dtype = _get_fp8_dtype(fp8_dtype_str)
+    
+    def pack_hook(tensor):
+        if tensor.dtype not in (torch.float32, torch.float16, torch.bfloat16):
+            return tensor.cpu()
+            
+        with torch.no_grad():
+            amax = tensor.abs().float().max().clamp(min=1e-12)
+            fp8_max = 448.0 if fp8_dtype == torch.float8_e4m3fn else 57344.0
+            scale = amax / fp8_max
+            fp8_tensor = (tensor.float() / scale.clamp(min=1e-12)).to(fp8_dtype)
+            
+            # Offload to CPU Pinned memory
+            fp8_cpu = torch.empty_like(fp8_tensor, device='cpu', pin_memory=True)
+            fp8_cpu.copy_(fp8_tensor, non_blocking=True)
+            scale_cpu = scale.cpu()
+            
+        return (fp8_cpu, scale_cpu, tensor.dtype)
+        
+    def unpack_hook(packed):
+        if not isinstance(packed, tuple) or len(packed) != 3:
+            return packed.to(device, non_blocking=True) if hasattr(packed, "to") else packed
+            
+        fp8_cpu, scale_cpu, orig_t_dtype = packed
+        
+        with torch.no_grad():
+            fp8_gpu = fp8_cpu.to(device, non_blocking=True)
+            scale_gpu = scale_cpu.to(device, non_blocking=True)
+            dequantized = (fp8_gpu.float() * scale_gpu).to(orig_t_dtype)
+            
+        return dequantized
+        
+    with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
+        yield

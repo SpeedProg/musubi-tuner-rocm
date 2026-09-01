@@ -1,8 +1,12 @@
 import argparse
+import json
 import logging
 import os
+from pathlib import Path
+import re
 import shutil
-from typing import Callable
+import time
+from typing import Callable, Optional, Tuple
 
 import accelerate
 import torch
@@ -22,6 +26,94 @@ LAST_STATE_NAME = "{}-state"
 STEP_STATE_NAME = "{}-step{:08d}-state"
 STEP_FILE_NAME = "{}-step{:08d}"
 STEP_DIFFUSERS_DIR_NAME = "{}-step{:08d}"
+RESUME_INFO_FILE = "training_resume_info.json"
+
+
+def save_resume_info(
+    state_dir: str | Path,
+    global_step: int,
+    epoch: int,
+    completed_batches_in_epoch: int,
+) -> None:
+    """Save metadata json file inside checkpoint state directory for deterministic resume.
+
+    Args:
+        state_dir: Target state directory.
+        global_step: Total optimization steps completed.
+        epoch: Current epoch index (0-indexed).
+        completed_batches_in_epoch: Number of DataLoader batches consumed in current epoch.
+    """
+    target_dir = Path(state_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = target_dir / RESUME_INFO_FILE
+    data = {
+        "global_step": int(global_step),
+        "epoch": int(epoch),
+        "completed_batches_in_epoch": int(completed_batches_in_epoch),
+        "saved_at": time.time(),
+    }
+    with manifest_path.open("w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    logger.info(f"Saved resume info to {manifest_path}: step={global_step}, epoch={epoch}, batches={completed_batches_in_epoch}")
+
+
+def load_resume_info(
+    resume_path: str | Path,
+    num_update_steps_per_epoch: Optional[int] = None,
+) -> Tuple[int, Optional[int], Optional[int]]:
+    """Load resume step, epoch, and completed batches from state directory or folder name.
+
+    Args:
+        resume_path: Path to state directory.
+        num_update_steps_per_epoch: Optional update steps per epoch to infer step from epoch.
+
+    Returns:
+        Tuple of (global_step, epoch, completed_batches_in_epoch).
+    """
+    target_dir = Path(resume_path)
+    manifest_path = target_dir / RESUME_INFO_FILE
+
+    if manifest_path.exists():
+        try:
+            with manifest_path.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+            global_step = int(data.get("global_step", 0))
+            epoch = int(data.get("epoch", 0)) if "epoch" in data else None
+            completed_batches = (
+                int(data.get("completed_batches_in_epoch", 0))
+                if "completed_batches_in_epoch" in data
+                else None
+            )
+            logger.info(
+                f"Loaded resume info from manifest: step={global_step}, epoch={epoch}, completed_batches={completed_batches}"
+            )
+            return global_step, epoch, completed_batches
+        except Exception as e:
+            logger.warning(f"Failed to parse {manifest_path}: {e}. Falling back to folder name parsing.")
+
+    dir_name = target_dir.name
+    # 1. Match step-state pattern (e.g. *-step00000250-state or step-250)
+    step_match = re.search(r"step-?(\d+)", dir_name, re.IGNORECASE)
+    if step_match:
+        step_no = int(step_match.group(1))
+        logger.info(f"Extracted step={step_no} from resume directory name '{dir_name}'")
+        return step_no, None, None
+
+    # 2. Match epoch-state pattern (e.g. *-000004-state or epoch-4-state)
+    epoch_match = re.search(r"(?:epoch-?|(?<=-))(\d{2,6})-state", dir_name, re.IGNORECASE)
+    if epoch_match:
+        epoch_no = int(epoch_match.group(1))
+        if num_update_steps_per_epoch is not None and num_update_steps_per_epoch > 0:
+            step_no = epoch_no * num_update_steps_per_epoch
+            logger.info(
+                f"Extracted epoch={epoch_no} (step={step_no}) from resume directory name '{dir_name}'"
+            )
+            return step_no, epoch_no, 0
+        logger.info(f"Extracted epoch={epoch_no} from resume directory name '{dir_name}'")
+        return 0, epoch_no, 0
+
+    logger.warning(f"Could not parse step/epoch from resume path '{resume_path}'. Defaulting to step 0.")
+    return 0, None, None
 
 
 def get_sanitized_config_or_none(args: argparse.Namespace):
@@ -78,7 +170,7 @@ class LossRecorder:
 
     @property
     def moving_average(self) -> float:
-        return self.loss_total / len(self.loss_list)
+        return self.loss_total / len(self.loss_list) if self.loss_list else 0.0
 
 
 def get_epoch_ckpt_name(model_name, epoch_no: int):
@@ -116,7 +208,13 @@ def get_remove_step_no(args: argparse.Namespace, step_no: int):
     return remove_step_no
 
 
-def save_and_remove_state_on_epoch_end(args: argparse.Namespace, accelerator: accelerate.Accelerator, epoch_no: int):
+def save_and_remove_state_on_epoch_end(
+    args: argparse.Namespace,
+    accelerator: accelerate.Accelerator,
+    epoch_no: int,
+    global_step: Optional[int] = None,
+    completed_batches_in_epoch: Optional[int] = None,
+):
     model_name = args.output_name
 
     logger.info("")
@@ -125,6 +223,14 @@ def save_and_remove_state_on_epoch_end(args: argparse.Namespace, accelerator: ac
 
     state_dir = os.path.join(args.output_dir, EPOCH_STATE_NAME.format(model_name, epoch_no))
     accelerator.save_state(state_dir)
+    if global_step is not None:
+        save_resume_info(
+            state_dir,
+            global_step=global_step,
+            epoch=epoch_no,
+            completed_batches_in_epoch=completed_batches_in_epoch if completed_batches_in_epoch is not None else 0,
+        )
+
     if args.save_state_to_huggingface:
         logger.info("uploading state to huggingface.")
         huggingface_utils.upload(args, state_dir, "/" + EPOCH_STATE_NAME.format(model_name, epoch_no))
@@ -138,7 +244,13 @@ def save_and_remove_state_on_epoch_end(args: argparse.Namespace, accelerator: ac
             shutil.rmtree(state_dir_old)
 
 
-def save_and_remove_state_stepwise(args: argparse.Namespace, accelerator: accelerate.Accelerator, step_no: int):
+def save_and_remove_state_stepwise(
+    args: argparse.Namespace,
+    accelerator: accelerate.Accelerator,
+    step_no: int,
+    epoch: Optional[int] = None,
+    completed_batches_in_epoch: Optional[int] = None,
+):
     model_name = args.output_name
 
     logger.info("")
@@ -147,6 +259,13 @@ def save_and_remove_state_stepwise(args: argparse.Namespace, accelerator: accele
 
     state_dir = os.path.join(args.output_dir, STEP_STATE_NAME.format(model_name, step_no))
     accelerator.save_state(state_dir)
+    save_resume_info(
+        state_dir,
+        global_step=step_no,
+        epoch=epoch if epoch is not None else 0,
+        completed_batches_in_epoch=completed_batches_in_epoch if completed_batches_in_epoch is not None else 0,
+    )
+
     if args.save_state_to_huggingface:
         logger.info("uploading state to huggingface.")
         huggingface_utils.upload(args, state_dir, "/" + STEP_STATE_NAME.format(model_name, step_no))
@@ -164,7 +283,13 @@ def save_and_remove_state_stepwise(args: argparse.Namespace, accelerator: accele
                 shutil.rmtree(state_dir_old)
 
 
-def save_state_on_train_end(args: argparse.Namespace, accelerator: accelerate.Accelerator):
+def save_state_on_train_end(
+    args: argparse.Namespace,
+    accelerator: accelerate.Accelerator,
+    global_step: Optional[int] = None,
+    epoch: Optional[int] = None,
+    completed_batches_in_epoch: Optional[int] = None,
+):
     model_name = args.output_name
 
     logger.info("")
@@ -173,6 +298,13 @@ def save_state_on_train_end(args: argparse.Namespace, accelerator: accelerate.Ac
 
     state_dir = os.path.join(args.output_dir, LAST_STATE_NAME.format(model_name))
     accelerator.save_state(state_dir)
+    if global_step is not None:
+        save_resume_info(
+            state_dir,
+            global_step=global_step,
+            epoch=epoch if epoch is not None else 0,
+            completed_batches_in_epoch=completed_batches_in_epoch if completed_batches_in_epoch is not None else 0,
+        )
 
     if args.save_state_to_huggingface:
         logger.info("uploading last state to huggingface.")
@@ -199,3 +331,4 @@ def resolve_save_dtype(save_precision: str | None, full_fp16: bool = False, full
     if full_bf16:
         return torch.bfloat16
     return torch.float32
+

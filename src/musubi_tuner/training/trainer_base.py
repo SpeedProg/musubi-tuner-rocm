@@ -14,7 +14,10 @@ import argparse
 import inspect
 import math
 import os
+from pathlib import Path
+import signal
 import sys
+import threading
 import random
 import time
 import json
@@ -98,6 +101,87 @@ class DiTOutput:
     pred: torch.Tensor
     target: torch.Tensor
     extra: dict = field(default_factory=dict)
+
+
+class GracefulInterruptionHandler:
+    """Handles graceful training shutdown via POSIX signals (SIGINT/SIGTERM),
+    interactive keypress commands ('s' + Enter, 'stop' + Enter), or sentinel files."""
+
+    def __init__(self, output_dir: Optional[str] = None):
+        self.output_dir = Path(output_dir) if output_dir else Path("output")
+        self.stop_requested = False
+        self.force_exit = False
+        self._sentinel_files = [
+            Path(".stop_training"),
+            Path("output/.stop_training"),
+            self.output_dir / ".stop_training",
+            self.output_dir / "stop_training",
+        ]
+        self._setup_signal_handlers()
+        self._setup_stdin_listener()
+
+    def _setup_signal_handlers(self) -> None:
+        def _handle_signal(signum, frame):
+            if not self.stop_requested:
+                self.stop_requested = True
+                signame = signal.Signals(signum).name if hasattr(signal, "Signals") else str(signum)
+                logger.warning(
+                    f"\n[INTERRUPT] Interrupt signal ({signame}) received! Finishing current step and saving state..."
+                )
+                logger.warning("[INTERRUPT] Press Ctrl+C again to force immediate exit without saving.")
+            else:
+                logger.warning("\n[INTERRUPT] Second interrupt signal received. Forcing immediate termination!")
+                os._exit(1)
+
+        try:
+            signal.signal(signal.SIGINT, _handle_signal)
+            signal.signal(signal.SIGTERM, _handle_signal)
+        except Exception as e:
+            logger.debug(f"Failed to set signal handlers: {e}")
+
+    def _setup_stdin_listener(self) -> None:
+        def _listen_stdin():
+            try:
+                while not self.stop_requested and not self.force_exit:
+                    line = sys.stdin.readline()
+                    if not line:
+                        break
+                    cmd = line.strip().lower()
+                    if cmd in ("s", "stop", "save", "save_and_stop", "q"):
+                        if cmd == "q":
+                            self.force_exit = True
+                            logger.warning("\n[INTERRUPT] 'q' detected on stdin. Forcing immediate exit.")
+                            os._exit(0)
+                        else:
+                            self.stop_requested = True
+                            logger.warning(
+                                f"\n[INTERRUPT] Command '{cmd}' detected on stdin! Finishing current step and saving state..."
+                            )
+            except Exception:
+                pass
+
+        if sys.stdin and sys.stdin.isatty():
+            thread = threading.Thread(target=_listen_stdin, daemon=True)
+            thread.start()
+
+    def check_sentinels(self) -> bool:
+        for sentinel in self._sentinel_files:
+            if sentinel.exists():
+                try:
+                    sentinel.unlink()
+                except Exception:
+                    pass
+                self.stop_requested = True
+                logger.warning(
+                    f"\n[INTERRUPT] Sentinel file detected ({sentinel})! Finishing current step and saving state..."
+                )
+                return True
+        return False
+
+    def is_stop_requested(self) -> bool:
+        if self.force_exit:
+            os._exit(0)
+        return self.stop_requested or self.check_sentinels()
 
 
 class NetworkTrainer:
@@ -1953,11 +2037,45 @@ class NetworkTrainer:
                 init_kwargs=init_kwargs,
             )
 
-        # TODO skip until initial step
-        progress_bar = tqdm(range(args.max_train_steps), smoothing=0, disable=not accelerator.is_local_main_process, desc="steps")
-
+        # Determine initial step, epoch, and dataloader batch skip offset
+        initial_step = 0
         epoch_to_start = 0
-        global_step = 0
+        batches_to_skip_first_epoch = 0
+
+        if args.resume:
+            parsed_step, parsed_epoch, parsed_batches = train_utils.load_resume_info(
+                args.resume, num_update_steps_per_epoch=num_update_steps_per_epoch
+            )
+            initial_step = parsed_step
+            if parsed_epoch is not None:
+                epoch_to_start = parsed_epoch
+            else:
+                epoch_to_start = initial_step // num_update_steps_per_epoch
+
+            if parsed_batches is not None:
+                batches_to_skip_first_epoch = parsed_batches
+            else:
+                batches_to_skip_first_epoch = (
+                    initial_step % num_update_steps_per_epoch
+                ) * args.gradient_accumulation_steps
+
+            accelerator.print(
+                f"[RESUME] Resuming from step {initial_step} at Epoch {epoch_to_start + 1} "
+                f"({batches_to_skip_first_epoch} batches already completed in this epoch)."
+            )
+
+        progress_bar = tqdm(
+            range(args.max_train_steps),
+            initial=initial_step,
+            smoothing=0,
+            disable=not accelerator.is_local_main_process,
+            desc="steps",
+        )
+        if initial_step > 0:
+            progress_bar.first_step_skipped = True
+
+        global_step = initial_step
+        interruption_handler = GracefulInterruptionHandler(output_dir=args.output_dir)
         noise_scheduler = FlowMatchDiscreteScheduler(shift=args.discrete_flow_shift, reverse=True, solver="euler")
 
         loss_recorder = train_utils.LossRecorder()
@@ -2062,7 +2180,21 @@ class NetworkTrainer:
 
             accelerator.unwrap_model(network).on_epoch_start(transformer)
 
-            for step, batch in enumerate(train_dataloader):
+            # Skip already trained batches for the resumed epoch
+            if epoch == epoch_to_start and batches_to_skip_first_epoch > 0:
+                accelerator.print(
+                    f"[RESUME] Skipping first {batches_to_skip_first_epoch} batches of epoch {epoch + 1} to prevent duplicate training."
+                )
+                epoch_dataloader = accelerator.skip_first_batches(
+                    train_dataloader, num_batches=batches_to_skip_first_epoch
+                )
+                start_step_idx = batches_to_skip_first_epoch
+            else:
+                epoch_dataloader = train_dataloader
+                start_step_idx = 0
+
+            for step_offset, batch in enumerate(epoch_dataloader):
+                step = start_step_idx + step_offset
                 # torch.compiler.cudagraph_mark_step_begin() # for cudagraphs
 
                 latents = batch["latents"]
@@ -2121,10 +2253,12 @@ class NetworkTrainer:
                 else:
                     keys_scaled, mean_norm, maximum_norm = None, None, None
 
-                # Checks if the accelerator has performed an optimization step behind the scenes
                 if accelerator.sync_gradients:
-                    if global_step == 0:
+                    if not hasattr(progress_bar, "first_step_skipped"):
                         progress_bar.reset()  # exclude first step from progress bar, because it may take long due to initializations
+                        progress_bar.initial = progress_bar.n + 1
+                        progress_bar.first_step_skipped = True
+                        
                     progress_bar.update(1)
                     global_step += 1
 
@@ -2144,13 +2278,49 @@ class NetworkTrainer:
                                 save_model(ckpt_name, accelerator.unwrap_model(network), global_step, epoch)
 
                                 if args.save_state:
-                                    train_utils.save_and_remove_state_stepwise(args, accelerator, global_step)
+                                    train_utils.save_and_remove_state_stepwise(
+                                        args,
+                                        accelerator,
+                                        global_step,
+                                        epoch=epoch,
+                                        completed_batches_in_epoch=step + 1,
+                                    )
 
                                 remove_step_no = train_utils.get_remove_step_no(args, global_step)
                                 if remove_step_no is not None:
                                     remove_ckpt_name = train_utils.get_step_ckpt_name(args.output_name, remove_step_no)
                                     remove_model(remove_ckpt_name)
                         optimizer_train_fn()
+
+                    # Check for graceful stop request at step boundary
+                    if interruption_handler.is_stop_requested():
+                        accelerator.print(
+                            f"\n[INTERRUPT] Graceful stop requested. Saving state at step {global_step} (Epoch {epoch + 1}, batch {step + 1}/{len(train_dataloader)})..."
+                        )
+                        optimizer_eval_fn()
+                        accelerator.wait_for_everyone()
+                        if accelerator.is_main_process:
+                            ckpt_name = train_utils.get_step_ckpt_name(args.output_name, global_step)
+                            save_model(ckpt_name, accelerator.unwrap_model(network), global_step, epoch + 1)
+
+                            train_utils.save_and_remove_state_stepwise(
+                                args,
+                                accelerator,
+                                global_step,
+                                epoch=epoch,
+                                completed_batches_in_epoch=step + 1,
+                            )
+                            state_dir = os.path.join(
+                                args.output_dir,
+                                train_utils.STEP_STATE_NAME.format(args.output_name, global_step),
+                            )
+                            accelerator.print(
+                                f"\n[INTERRUPT] State saved successfully to:\n  {state_dir}\n"
+                                f"[INTERRUPT] To resume training from this exact step, specify:\n  resume = \"{state_dir}\"\n"
+                            )
+                        accelerator.wait_for_everyone()
+                        accelerator.end_training()
+                        sys.exit(0)
 
                 current_loss = loss.detach().item()
                 loss_recorder.add(epoch=epoch, step=step, loss=current_loss)
@@ -2193,7 +2363,13 @@ class NetworkTrainer:
                         remove_model(remove_ckpt_name)
 
                     if args.save_state:
-                        train_utils.save_and_remove_state_on_epoch_end(args, accelerator, epoch + 1)
+                        train_utils.save_and_remove_state_on_epoch_end(
+                            args,
+                            accelerator,
+                            epoch + 1,
+                            global_step=global_step,
+                            completed_batches_in_epoch=0,
+                        )
 
             _do_sample(epoch + 1, global_step)
             optimizer_train_fn()
@@ -2210,7 +2386,13 @@ class NetworkTrainer:
         optimizer_eval_fn()
 
         if is_main_process and (args.save_state or args.save_state_on_train_end):
-            train_utils.save_state_on_train_end(args, accelerator)
+            train_utils.save_state_on_train_end(
+                args,
+                accelerator,
+                global_step=global_step,
+                epoch=num_train_epochs,
+                completed_batches_in_epoch=0,
+            )
 
         if is_main_process:
             ckpt_name = train_utils.get_last_ckpt_name(args.output_name)

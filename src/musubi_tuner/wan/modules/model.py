@@ -271,10 +271,10 @@ class WanCrossAttention(WanSelfAttention):
         # q = self.norm_q(self.q(x)).view(b, -1, n, d)
         # k = self.norm_k(self.k(context)).view(b, -1, n, d)
         # v = self.v(context).view(b, -1, n, d)
-        q = self.q(x)
+        q = self.q(x).contiguous()
         del x
-        k = self.k(context)
-        v = self.v(context)
+        k = self.k(context).contiguous()
+        v = self.v(context).contiguous()
         del context
         q = self.norm_q(q)
         k = self.norm_k(k)
@@ -310,18 +310,18 @@ class WanI2VCrossAttention(WanSelfAttention):
             context(Tensor): Shape [B, L2, C]
             context_lens(Tensor): Shape [B]
         """
-        context_img = context[:, :257]
-        context = context[:, 257:]
+        context_img = context[:, :257].contiguous()
+        context = context[:, 257:].contiguous()
         b, n, d = x.size(0), self.num_heads, self.head_dim
 
         # compute query, key, value
-        q = self.q(x)
+        q = self.q(x).contiguous()
         del x
         q = self.norm_q(q)
         q = q.view(b, -1, n, d)
-        k = self.k(context)
+        k = self.k(context).contiguous()
         k = self.norm_k(k).view(b, -1, n, d)
-        v = self.v(context).view(b, -1, n, d)
+        v = self.v(context).contiguous().view(b, -1, n, d)
         del context
 
         # compute attention
@@ -330,8 +330,8 @@ class WanI2VCrossAttention(WanSelfAttention):
         x = flash_attention(qkv, k_lens=context_lens, attn_mode=self.attn_mode, split_attn=self.split_attn)
 
         # compute query, key, value
-        k_img = self.norm_k_img(self.k_img(context_img)).view(b, -1, n, d)
-        v_img = self.v_img(context_img).view(b, -1, n, d)
+        k_img = self.norm_k_img(self.k_img(context_img).contiguous()).view(b, -1, n, d)
+        v_img = self.v_img(context_img).contiguous().view(b, -1, n, d)
         del context_img
 
         # compute attention
@@ -531,11 +531,11 @@ class Head(nn.Module):
         if self.model_version == "2.1":
             e = (self.modulation.to(torch.float32) + e.unsqueeze(1)).chunk(2, dim=1)
             # x = self.head(self.norm(x) * (1 + e[1]) + e[0])
-            x = self.head(torch.addcmul(e[0], self.norm(x).float(), (1 + e[1])).to(org_dtype))
+            x = self.head(torch.addcmul(e[0], self.norm(x).float(), (1 + e[1])).to(org_dtype).contiguous())
         else:  # For Wan2.2
             e = (self.modulation.unsqueeze(0).to(torch.float32) + e.unsqueeze(2)).chunk(2, dim=2)
             # x = self.head(self.norm(x) * (1 + e[1].squeeze(2)) + e[0].squeeze(2))
-            x = self.head(torch.addcmul(e[0].squeeze(2), self.norm(x).float(), (1 + e[1].squeeze(2))).to(org_dtype))
+            x = self.head(torch.addcmul(e[0].squeeze(2), self.norm(x).float(), (1 + e[1].squeeze(2))).to(org_dtype).contiguous())
 
         return x
 
@@ -1081,9 +1081,6 @@ def load_wan_model(
             attn_mode=attn_mode,
             split_attn=split_attn,
         )
-        if dit_weight_dtype is not None:
-            model.to(dit_weight_dtype)
-
     # load model weights with dynamic fp8 optimization and LoRA merging if needed
     logger.info(f"Loading DiT model from {dit_path}, device={loading_device}")
 
@@ -1094,6 +1091,7 @@ def load_wan_model(
         fp8_optimization=fp8_scaled,
         calc_device=device,
         move_to_device=(loading_device == device),
+        dit_weight_dtype=dit_weight_dtype,
         target_keys=FP8_OPTIMIZATION_TARGET_KEYS,
         exclude_keys=FP8_OPTIMIZATION_EXCLUDE_KEYS,
         disable_numpy_memmap=disable_numpy_memmap,

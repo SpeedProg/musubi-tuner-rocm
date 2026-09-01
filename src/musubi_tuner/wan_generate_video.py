@@ -83,6 +83,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--disable_numpy_memmap", action="store_true", help="Disable numpy memmap when loading safetensors. Default is False."
     )
+    parser.add_argument("--split_attn", action="store_true", help="Enable head-chunked split attention to bound peak activation memory.")
     parser.add_argument("--vae", type=str, default=None, help="VAE checkpoint path")
     parser.add_argument("--vae_dtype", type=str, default=None, help="data type for VAE, default is bfloat16")
     parser.add_argument("--vae_cache_cpu", action="store_true", help="cache features in VAE on CPU")
@@ -114,7 +115,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--video_length", type=int, default=None, help="video length, Default depends on task")
     parser.add_argument("--fps", type=int, default=16, help="video fps, Default is 16")
     parser.add_argument("--infer_steps", type=int, default=None, help="number of inference steps, default depends on task")
-    parser.add_argument("--save_path", type=str, required=True, help="path to save generated video")
+    parser.add_argument("--save_path", type=str, default=None, help="path to save generated video")
     parser.add_argument("--seed", type=int, default=None, help="Seed for evaluation.")
     parser.add_argument(
         "--cpu_noise", action="store_true", help="Use CPU to generate noise (compatible with ComfyUI). Default is False."
@@ -243,6 +244,9 @@ def parse_args() -> argparse.Namespace:
     )
     setup_parser_compile(parser)
 
+    parser.add_argument("--save_boundary_latents", type=str, default=None, help="Save intermediate boundary latent after high-noise stage")
+    parser.add_argument("--load_boundary_latents", type=str, default=None, help="Load intermediate boundary latent to skip high-noise stage")
+
     # New arguments for batch and interactive modes
     parser.add_argument("--from_file", type=str, default=None, help="Read prompts from a file")
     parser.add_argument("--interactive", action="store_true", help="Interactive mode: read prompts from console")
@@ -255,6 +259,9 @@ def parse_args() -> argparse.Namespace:
 
     if args.prompt is None and not args.from_file and not args.interactive and args.latent_path is None:
         raise ValueError("Either --prompt, --from_file, --interactive, or --latent_path must be specified")
+
+    if args.save_path is None and not args.from_file and not args.interactive:
+        raise ValueError("--save_path must be specified when not using --from_file or --interactive")
 
     assert (args.latent_path is None or len(args.latent_path) == 0) or (
         args.output_type == "images" or args.output_type == "video"
@@ -307,6 +314,12 @@ def parse_prompt_line(line: str) -> Dict[str, Any]:
             overrides["guidance_scale"] = float(value)
         elif option == "fs":
             overrides["flow_shift"] = float(value)
+        elif option in ["sp", "save_path", "o"]:
+            overrides["save_path"] = value
+        elif option in ["save_boundary_latents", "sbl"]:
+            overrides["save_boundary_latents"] = value
+        elif option in ["load_boundary_latents", "lbl"]:
+            overrides["load_boundary_latents"] = value
         elif option == "i":
             overrides["image_path"] = value
         elif option == "ei":
@@ -570,7 +583,10 @@ def load_dit_models(
     Returns:
         List[WanModel]: loaded DiT models. If args.dit_high_noise is specified, returns a list with two models: high noise and low noise.
     """
-    use_high_model = args.dit_high_noise is not None and len(args.dit_high_noise) > 0
+    skip_high_noise = bool(args.load_boundary_latents and os.path.exists(args.load_boundary_latents))
+    use_high_model = (
+        args.dit_high_noise is not None and len(args.dit_high_noise) > 0 and not skip_high_noise
+    )
     if use_high_model and args.lazy_loading:
         logger.info("Using lazy loading")
         return [None, None]  # lazy loading will load models on demand
@@ -649,7 +665,7 @@ def load_dit_model(
         device,
         dit_path,
         args.attn_mode,
-        False,
+        args.split_attn,
         loading_device,
         loading_weight_dtype,
         args.fp8_scaled and not args.lycoris,
@@ -1390,23 +1406,85 @@ def run_sampling(
     slg_end_step = int(args.slg_end * num_timesteps)
 
     prev_high_noise = args.timestep_boundary is not None
-    if prev_high_noise:
+    start_step = 0
+    if args.load_boundary_latents and os.path.exists(args.load_boundary_latents):
+        logger.info(f"Loading high-noise boundary latent from {args.load_boundary_latents}")
+        boundary_state = torch.load(args.load_boundary_latents, map_location=latent_storage_device)
+        latent = boundary_state["latent"].to(latent_storage_device)
+        start_step = boundary_state.get("step_index", 0)
+        if hasattr(scheduler, "model_outputs") and boundary_state.get("scheduler_model_outputs") is not None:
+            scheduler.model_outputs = [mo.to(device) for mo in boundary_state["scheduler_model_outputs"]]
+        if hasattr(scheduler, "timestep_list") and boundary_state.get("scheduler_timestep_list") is not None:
+            scheduler.timestep_list = boundary_state["scheduler_timestep_list"]
+        prev_high_noise = False
+        model = models[-1]
+        if args.offload_inactive_dit:
+            if len(models) > 1 and models[0] is not None:
+                models[0].to("cpu")
+            if args.blocks_to_swap > 0:
+                models[-1].move_to_device_except_swap_blocks(device)
+                models[-1].prepare_block_swap_before_forward()
+            else:
+                models[-1].to(device)
+            gc.collect()
+            clean_memory_on_device(device)
+        guidance_scale = args.guidance_scale
+    elif prev_high_noise:
         model = models[0]
+        if args.offload_inactive_dit:
+            if len(models) > 1 and models[-1] is not None:
+                models[-1].to("cpu")
+            if args.blocks_to_swap > 0:
+                models[0].move_to_device_except_swap_blocks(device)
+                models[0].prepare_block_swap_before_forward()
+            else:
+                models[0].to(device)
+            gc.collect()
+            clean_memory_on_device(device)
         guidance_scale = args.guidance_scale_high_noise
     else:
         model = models[-1]  # use low noise model for low noise steps
+        if args.offload_inactive_dit:
+            if len(models) > 1 and models[0] is not None:
+                models[0].to("cpu")
+            if args.blocks_to_swap > 0:
+                models[-1].move_to_device_except_swap_blocks(device)
+                models[-1].prepare_block_swap_before_forward()
+            else:
+                models[-1].to(device)
+            gc.collect()
+            clean_memory_on_device(device)
         guidance_scale = args.guidance_scale
 
     logger.info(
-        f"Starting sampling (high noise: {prev_high_noise}). Models: {len(models)}, timestep boundary: {args.timestep_boundary}, flow shift: {args.flow_shift}, guidance scale: {guidance_scale}"
+        f"Starting sampling (high noise: {prev_high_noise}, start step: {start_step}). Models: {len(models)}, timestep boundary: {args.timestep_boundary}, flow shift: {args.flow_shift}, guidance scale: {guidance_scale}"
     )
 
     for i, t in enumerate(tqdm(timesteps)):
+        if args.load_boundary_latents and i < start_step:
+            continue
+
         is_high_noise = (t / 1000.0) >= args.timestep_boundary if args.timestep_boundary is not None else False
 
         if not is_high_noise and prev_high_noise:
             guidance_scale = args.guidance_scale
             logger.info(f"Switching to low noise at step {i}, t={t}, guidance_scale={guidance_scale}")
+
+            if args.save_boundary_latents:
+                os.makedirs(os.path.dirname(os.path.abspath(args.save_boundary_latents)), exist_ok=True)
+                boundary_state = {
+                    "latent": latent.detach().cpu(),
+                    "step_index": i,
+                    "t": t,
+                    "scheduler_model_outputs": [mo.detach().cpu() for mo in getattr(scheduler, "model_outputs", [])] if hasattr(scheduler, "model_outputs") else None,
+                    "scheduler_timestep_list": getattr(scheduler, "timestep_list", None),
+                }
+                torch.save(boundary_state, args.save_boundary_latents)
+                logger.info(f"Saved high-noise boundary latent to {args.save_boundary_latents}")
+
+                if args.output_type == "latent" or (len(models) == 1 and args.dit_high_noise is None):
+                    logger.info("High-noise pass completed at boundary step. Returning boundary latent.")
+                    return latent
 
             del model
             gc.collect()
@@ -1425,6 +1503,8 @@ def run_sampling(
                         # prepare block swap for low noise model
                         models[-1].move_to_device_except_swap_blocks(device)
                         models[-1].prepare_block_swap_before_forward()
+                    else:
+                        models[-1].to(device)
 
                 else:  # lazy loading
                     pass
@@ -1609,25 +1689,32 @@ def generate(
     return latent
 
 
-def decode_latent(latent: torch.Tensor, args: argparse.Namespace, cfg) -> torch.Tensor:
+def decode_latent(
+    latent: torch.Tensor,
+    args: argparse.Namespace,
+    cfg: Any,
+    vae: Optional[WanVAE] = None,
+) -> torch.Tensor:
     """decode latent
 
     Args:
         latent: latent tensor
         args: command line arguments
         cfg: model configuration
+        vae: optional pre-loaded VAE model
 
     Returns:
         torch.Tensor: decoded video or image
     """
     device = torch.device(args.device)
 
-    # load VAE model or use the one from the generation
+    # load VAE model or use the one passed / cached from generation
     vae_dtype = str_to_dtype(args.vae_dtype) if args.vae_dtype is not None else torch.bfloat16
-    if hasattr(args, "_vae") and args._vae is not None:
-        vae = args._vae
-    else:
-        vae = load_vae(args, cfg, device, vae_dtype)
+    if vae is None:
+        if hasattr(args, "_vae") and args._vae is not None:
+            vae = args._vae
+        else:
+            vae = load_vae(args, cfg, device, vae_dtype)
 
     vae.to_device(device)
 
@@ -1744,7 +1831,13 @@ def save_images(sample: torch.Tensor, args: argparse.Namespace, original_base_na
 
 
 def save_output(
-    latent: torch.Tensor, args: argparse.Namespace, cfg, height: int, width: int, original_base_names: Optional[List[str]] = None
+    latent: torch.Tensor,
+    args: argparse.Namespace,
+    cfg: Any,
+    height: int,
+    width: int,
+    original_base_names: Optional[List[str]] = None,
+    vae: Optional[WanVAE] = None,
 ) -> None:
     """save output
 
@@ -1755,6 +1848,7 @@ def save_output(
         height: height of frame
         width: width of frame
         original_base_names: original base names (if latents are loaded from files)
+        vae: optional pre-loaded VAE model
     """
     if args.output_type == "latent" or args.output_type == "both" or args.output_type == "latent_images":
         # save latent
@@ -1762,13 +1856,13 @@ def save_output(
 
     if args.output_type == "video" or args.output_type == "both":
         # save video
-        sample = decode_latent(latent.unsqueeze(0), args, cfg)
+        sample = decode_latent(latent.unsqueeze(0), args, cfg, vae=vae)
         original_name = "" if original_base_names is None else f"_{original_base_names[0]}"
         save_video(sample, args, original_name)
 
     elif args.output_type == "images":
         # save images
-        sample = decode_latent(latent.unsqueeze(0), args, cfg)
+        sample = decode_latent(latent.unsqueeze(0), args, cfg, vae=vae)
         original_name = "" if original_base_names is None else f"_{original_base_names[0]}"
         save_images(sample, args, original_name)
 
@@ -1959,7 +2053,7 @@ def process_batch_prompts(prompts_data: List[Dict], args: argparse.Namespace) ->
             logger.info(f"Decoding output {i + 1}/{len(all_latents)}")
 
             # Decode latent
-            video = decode_latent(latent.unsqueeze(0), prompt_args, cfg)
+            video = decode_latent(latent.unsqueeze(0), prompt_args, cfg, vae=vae)
 
             # Save as video or images
             if prompt_args.output_type == "video" or prompt_args.output_type == "both":
@@ -2141,7 +2235,7 @@ def process_interactive(args: argparse.Namespace) -> None:
                         vae = load_vae(args, cfg, device, vae_dtype)
 
                     vae.to_device(device)
-                    video = decode_latent(latent.unsqueeze(0), prompt_args, cfg)
+                    video = decode_latent(latent.unsqueeze(0), prompt_args, cfg, vae=vae)
 
                     if prompt_args.output_type == "video" or prompt_args.output_type == "both":
                         save_video(video, prompt_args)
@@ -2317,7 +2411,14 @@ def main():
 
         # Add batch dimension
         latent = latent.unsqueeze(0)
-        save_output(latent[0], args, WAN_CONFIGS[args.task], height, width)
+        save_output(
+            latent[0],
+            args,
+            WAN_CONFIGS[args.task],
+            height,
+            width,
+            vae=getattr(args, "_vae", None),
+        )
 
     logger.info("Done!")
 

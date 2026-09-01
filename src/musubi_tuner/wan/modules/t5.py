@@ -505,7 +505,10 @@ class T5EncoderModel:
             subfolder = "google/umt5-xxl"
         else:
             subfolder = None
-        self.tokenizer = HuggingfaceTokenizer(name=tokenizer_path, seq_len=text_len, clean="whitespace", subfolder=subfolder)
+        self.tokenizer = HuggingfaceTokenizer(
+            name=tokenizer_path, seq_len=text_len, clean="whitespace",
+            **({"subfolder": subfolder} if subfolder is not None else {}),
+        )
 
     def __call__(self, texts, device):
         ids, mask = self.tokenizer(texts, return_mask=True, add_special_tokens=True)

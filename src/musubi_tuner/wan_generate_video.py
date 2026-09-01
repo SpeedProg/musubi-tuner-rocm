@@ -2029,6 +2029,9 @@ def process_batch_prompts(prompts_data: List[Dict], args: argparse.Namespace) ->
 
     # 8. Free DiT model
     del models
+    # shared_models still references the DiT (and encoded contexts); drop it so
+    # the model can actually be freed before the VAE decodes on device
+    del shared_models
     clean_memory_on_device(device)
     synchronize_device(device)
 

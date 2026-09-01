@@ -204,9 +204,14 @@ class NetworkTrainer:
         keys_scaled=None,
         mean_norm=None,
         maximum_norm=None,
+        batch_type: Optional[int] = None,
     ):
         network_train_unet_only = True
         logs = {"loss/current": current_loss, "loss/average": avr_loss}
+
+        if batch_type is not None:
+            logs["batch/type"] = batch_type
+            logs[f"loss/current/{'img' if batch_type == 1 else 'clip'}"] = current_loss
 
         if keys_scaled is not None:
             logs["max_norm/keys_scaled"] = keys_scaled
@@ -2325,7 +2330,15 @@ class NetworkTrainer:
                 current_loss = loss.detach().item()
                 loss_recorder.add(epoch=epoch, step=step, loss=current_loss)
                 avr_loss: float = loss_recorder.moving_average
-                logs = {"avr_loss": avr_loss}  # , "lr": lr_scheduler.get_last_lr()[0]}
+
+                batch_type = "img"
+                if hasattr(latents, "shape") and len(latents.shape) == 5:
+                    f_dim = latents.shape[2]
+                    batch_type = "img" if f_dim == 1 else f"clip({(f_dim - 1) * 4 + 1}f)"
+
+                batch_type_code = 1 if batch_type == "img" else 2
+
+                logs = {"type": batch_type, "loss": current_loss, "avr_loss": avr_loss}
                 progress_bar.set_postfix(**logs)
 
                 if args.scale_weight_norms:
@@ -2333,7 +2346,7 @@ class NetworkTrainer:
 
                 if len(accelerator.trackers) > 0:
                     logs = self.generate_step_logs(
-                        args, current_loss, avr_loss, lr_scheduler, lr_descriptions, optimizer, keys_scaled, mean_norm, maximum_norm
+                        args, current_loss, avr_loss, lr_scheduler, lr_descriptions, optimizer, keys_scaled, mean_norm, maximum_norm, batch_type_code
                     )
                     logs.update(loss_metrics)
                     logs.update(grad_metrics)

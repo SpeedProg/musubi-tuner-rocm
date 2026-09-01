@@ -103,11 +103,24 @@ def flash_attention(
             )
             x = q
         else:
-            x = torch.empty_like(q)
-            for i in range(q.size(0)):
-                x[i : i + 1] = torch.nn.functional.scaled_dot_product_attention(
-                    q[i : i + 1], k[i : i + 1], v[i : i + 1], is_causal=causal, dropout_p=dropout_p, scale=softmax_scale
+            # Chunk heads across all batches at once to eliminate micro-kernel launch overhead
+            # while keeping peak attention activation memory bounded (8 heads max per chunk).
+            num_heads = q.size(1)
+            chunk_size = min(8, max(1, num_heads // 4))
+            out_chunks = []
+            for h_start in range(0, num_heads, chunk_size):
+                h_end = min(h_start + chunk_size, num_heads)
+                out_chunks.append(
+                    torch.nn.functional.scaled_dot_product_attention(
+                        q[:, h_start:h_end],
+                        k[:, h_start:h_end],
+                        v[:, h_start:h_end],
+                        is_causal=causal,
+                        dropout_p=dropout_p,
+                        scale=softmax_scale,
+                    )
                 )
+            x = torch.cat(out_chunks, dim=1) if len(out_chunks) > 1 else out_chunks[0]
 
         del q, k, v
         x = x.transpose(1, 2).contiguous()

@@ -189,6 +189,26 @@ def _add_training_args(parser: argparse.ArgumentParser) -> None:
         help="enable CPU offloading of activation for gradient checkpointing / gradient checkpointing時に活性化のCPUオフロードを有効にする",
     )
     parser.add_argument(
+        "--activation_checkpointing_fp8",
+        action="store_true",
+        help=(
+            "quantize saved activations to FP8 at gradient checkpoint boundaries, halving activation memory "
+            "(requires --gradient_checkpointing; compatible with --gradient_checkpointing_cpu_offload)"
+            " / gradient checkpoint境界で保存される活性化をFP8に量子化し、活性化メモリを半減させます"
+        ),
+    )
+    parser.add_argument(
+        "--activation_checkpointing_fp8_dtype",
+        type=str,
+        default="e4m3",
+        choices=["e4m3", "e5m2"],
+        help=(
+            "FP8 dtype for --activation_checkpointing_fp8: 'e4m3' (higher precision, default) or "
+            "'e5m2' (higher dynamic range) / FP8活性化量子化のデータ型"
+        ),
+    )
+    parser.add_argument(
+
         "--gradient_accumulation_steps",
         type=int,
         default=1,

@@ -414,17 +414,16 @@ def fp8_linear_forward_patch(self: nn.Linear, x, use_scaled_mm=False, max_value=
         return o.to(input_dtype)
 
     else:
-        # Dequantize the weight
+        # Fast dequantize the weight
         original_dtype = self.scale_weight.dtype
         if self.scale_weight.ndim < 3:
-            # per-tensor or per-channel quantization, we can broadcast
-            dequantized_weight = self.weight.to(original_dtype) * self.scale_weight
+            # per-tensor or per-channel quantization, broadcast directly
+            dequantized_weight = torch.mul(self.weight.to(original_dtype), self.scale_weight)
         else:
-            # block-wise quantization, need to reshape weight to match scale shape for broadcasting
+            # block-wise quantization, reshape view for broadcasting without redundant copies
             out_features, num_blocks, _ = self.scale_weight.shape
-            dequantized_weight = self.weight.to(original_dtype).contiguous().view(out_features, num_blocks, -1)
-            dequantized_weight = dequantized_weight * self.scale_weight
-            dequantized_weight = dequantized_weight.view(self.weight.shape)
+            w = self.weight.to(original_dtype).view(out_features, num_blocks, -1)
+            dequantized_weight = torch.mul(w, self.scale_weight).view(self.weight.shape)
 
         # Perform linear transformation
         if self.bias is not None:

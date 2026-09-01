@@ -12,6 +12,10 @@ import logging
 from musubi_tuner.utils.lora_utils import load_safetensors_with_lora_and_fp8
 from musubi_tuner.utils.model_utils import create_cpu_offloading_wrapper
 from musubi_tuner.utils.safetensors_utils import MemoryEfficientSafeOpen
+from musubi_tuner.modules.quantized_checkpoint_utils import (
+    create_fp8_checkpoint_wrapper,
+    create_fp8_cpu_offloading_wrapper,
+)
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -393,14 +397,24 @@ class WanAttentionBlock(nn.Module):
 
         self.gradient_checkpointing = False
         self.activation_cpu_offloading = False
+        self.activation_fp8 = False
+        self.activation_fp8_dtype = "e4m3"
 
-    def enable_gradient_checkpointing(self, activation_cpu_offloading: bool = False):
+    def enable_gradient_checkpointing(
+        self,
+        activation_cpu_offloading: bool = False,
+        activation_fp8: bool = False,
+        activation_fp8_dtype: str = "e4m3",
+    ) -> None:
         self.gradient_checkpointing = True
         self.activation_cpu_offloading = activation_cpu_offloading
+        self.activation_fp8 = activation_fp8
+        self.activation_fp8_dtype = activation_fp8_dtype
 
-    def disable_gradient_checkpointing(self):
+    def disable_gradient_checkpointing(self) -> None:
         self.gradient_checkpointing = False
         self.activation_cpu_offloading = False
+        self.activation_fp8 = False
 
     def _forward(self, x, e, seq_lens, grid_sizes, freqs, context, context_lens):
         r"""
@@ -465,7 +479,17 @@ class WanAttentionBlock(nn.Module):
     def forward(self, x, e, seq_lens, grid_sizes, freqs, context, context_lens):
         if self.training and self.gradient_checkpointing:
             forward_fn = self._forward
-            if self.activation_cpu_offloading:
+            if self.activation_fp8 and self.activation_cpu_offloading:
+                # FP8 quantize + CPU offload: minimum activation memory and transfer bandwidth
+                return create_fp8_cpu_offloading_wrapper(
+                    forward_fn, self.modulation.device, self.activation_fp8_dtype
+                )(x, e, seq_lens, grid_sizes, freqs, context, context_lens)
+            elif self.activation_fp8:
+                # FP8 quantize on GPU: halves in-VRAM activation stash
+                return create_fp8_checkpoint_wrapper(
+                    forward_fn, self.activation_fp8_dtype
+                )(x, e, seq_lens, grid_sizes, freqs, context, context_lens)
+            elif self.activation_cpu_offloading:
                 forward_fn = create_cpu_offloading_wrapper(forward_fn, self.modulation.device)
             return checkpoint(forward_fn, x, e, seq_lens, grid_sizes, freqs, context, context_lens, use_reentrant=False)
         return self._forward(x, e, seq_lens, grid_sizes, freqs, context, context_lens)
@@ -732,23 +756,35 @@ class WanModel(nn.Module):  # ModelMixin, ConfigMixin):
 
         return state_dict
 
-    def enable_gradient_checkpointing(self, activation_cpu_offloading=False):
+    def enable_gradient_checkpointing(
+        self,
+        activation_cpu_offloading: bool = False,
+        activation_fp8: bool = False,
+        activation_fp8_dtype: str = "e4m3",
+    ) -> None:
         self.gradient_checkpointing = True
         self.activation_cpu_offloading = activation_cpu_offloading
+        self.activation_fp8 = activation_fp8
+        self.activation_fp8_dtype = activation_fp8_dtype
 
         for block in self.blocks:
-            block.enable_gradient_checkpointing(activation_cpu_offloading)
+            block.enable_gradient_checkpointing(activation_cpu_offloading, activation_fp8, activation_fp8_dtype)
 
-        print(f"WanModel: Gradient checkpointing enabled. Activation CPU offloading: {activation_cpu_offloading}")
+        logger.info(
+            f"WanModel: Gradient checkpointing enabled. "
+            f"CPU offload={activation_cpu_offloading}, "
+            f"FP8 activation quantization={activation_fp8} (dtype={activation_fp8_dtype})"
+        )
 
-    def disable_gradient_checkpointing(self):
+    def disable_gradient_checkpointing(self) -> None:
         self.gradient_checkpointing = False
         self.activation_cpu_offloading = False
+        self.activation_fp8 = False
 
         for block in self.blocks:
             block.disable_gradient_checkpointing()
 
-        print(f"WanModel: Gradient checkpointing disabled.")
+        logger.info("WanModel: Gradient checkpointing disabled.")
 
     def enable_block_swap(self, blocks_to_swap: int, config: BlockSwapConfig):
         self.blocks_to_swap = blocks_to_swap

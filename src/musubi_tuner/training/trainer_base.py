@@ -11,6 +11,7 @@ import ast
 import asyncio
 import importlib
 import argparse
+import inspect
 import math
 import os
 import sys
@@ -1626,7 +1627,23 @@ class NetworkTrainer:
             accelerator.print(f"load network weights from {args.network_weights}: {info}")
 
         if args.gradient_checkpointing:
-            transformer.enable_gradient_checkpointing(args.gradient_checkpointing_cpu_offload)
+            sig = inspect.signature(transformer.enable_gradient_checkpointing)
+            gc_kwargs = {}
+            if "activation_cpu_offloading" in sig.parameters:
+                gc_kwargs["activation_cpu_offloading"] = args.gradient_checkpointing_cpu_offload
+            elif "cpu_offload" in sig.parameters:
+                gc_kwargs["cpu_offload"] = args.gradient_checkpointing_cpu_offload
+            elif len(sig.parameters) > 0:
+                first_param = list(sig.parameters.values())[0]
+                if first_param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+                    gc_kwargs[first_param.name] = args.gradient_checkpointing_cpu_offload
+
+            if "activation_fp8" in sig.parameters:
+                gc_kwargs["activation_fp8"] = getattr(args, "activation_checkpointing_fp8", False)
+            if "activation_fp8_dtype" in sig.parameters:
+                gc_kwargs["activation_fp8_dtype"] = getattr(args, "activation_checkpointing_fp8_dtype", "e4m3")
+
+            transformer.enable_gradient_checkpointing(**gc_kwargs)
             network.enable_gradient_checkpointing()  # may have no effect
 
         # net_kwargs is reconstructed in the metadata phase from args.network_args

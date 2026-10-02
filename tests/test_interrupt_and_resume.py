@@ -16,7 +16,7 @@ from musubi_tuner.training.trainer_base import GracefulInterruptionHandler
 def test_save_and_load_resume_info_manifest():
     with tempfile.TemporaryDirectory() as tmpdir:
         state_dir = Path(tmpdir) / "test_model-step00000250-state"
-        
+
         # Save resume manifest
         train_utils.save_resume_info(
             state_dir=state_dir,
@@ -24,10 +24,10 @@ def test_save_and_load_resume_info_manifest():
             epoch=1,
             completed_batches_in_epoch=50,
         )
-        
+
         manifest_file = state_dir / train_utils.RESUME_INFO_FILE
         assert manifest_file.exists()
-        
+
         # Load resume info
         step, epoch, completed_batches = train_utils.load_resume_info(state_dir)
         assert step == 250
@@ -70,13 +70,13 @@ def test_interruption_handler_sentinels():
 
 def test_dataloader_deterministic_skip():
     accelerator = Accelerator()
-    
+
     # Create synthetic dataset with 20 items: [0, 1, ..., 19]
     data = torch.arange(20)
     dataset = TensorDataset(data)
     dataloader = DataLoader(dataset, batch_size=2, shuffle=False)
     dataloader = accelerator.prepare(dataloader)
-    
+
     # Full pass yields 10 batches: [0, 1], [2, 3], ..., [18, 19]
     full_batches = [batch[0].tolist() for batch in dataloader]
     assert len(full_batches) == 10
@@ -87,7 +87,7 @@ def test_dataloader_deterministic_skip():
     # Resume at step 3 (skip first 3 batches)
     skipped_dataloader = accelerator.skip_first_batches(dataloader, num_batches=3)
     resumed_batches = [batch[0].tolist() for batch in skipped_dataloader]
-    
+
     # Should have remaining 7 batches starting from batch index 3 ([6, 7])
     assert len(resumed_batches) == 7
     assert resumed_batches == full_batches[3:]

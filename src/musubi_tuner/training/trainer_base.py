@@ -125,9 +125,7 @@ class GracefulInterruptionHandler:
             if not self.stop_requested:
                 self.stop_requested = True
                 signame = signal.Signals(signum).name if hasattr(signal, "Signals") else str(signum)
-                logger.warning(
-                    f"\n[INTERRUPT] Interrupt signal ({signame}) received! Finishing current step and saving state..."
-                )
+                logger.warning(f"\n[INTERRUPT] Interrupt signal ({signame}) received! Finishing current step and saving state...")
                 logger.warning("[INTERRUPT] Press Ctrl+C again to force immediate exit without saving.")
             else:
                 logger.warning("\n[INTERRUPT] Second interrupt signal received. Forcing immediate termination!")
@@ -172,9 +170,7 @@ class GracefulInterruptionHandler:
                 except Exception:
                     pass
                 self.stop_requested = True
-                logger.warning(
-                    f"\n[INTERRUPT] Sentinel file detected ({sentinel})! Finishing current step and saving state..."
-                )
+                logger.warning(f"\n[INTERRUPT] Sentinel file detected ({sentinel})! Finishing current step and saving state...")
                 return True
         return False
 
@@ -2060,9 +2056,7 @@ class NetworkTrainer:
             if parsed_batches is not None:
                 batches_to_skip_first_epoch = parsed_batches
             else:
-                batches_to_skip_first_epoch = (
-                    initial_step % num_update_steps_per_epoch
-                ) * args.gradient_accumulation_steps
+                batches_to_skip_first_epoch = (initial_step % num_update_steps_per_epoch) * args.gradient_accumulation_steps
 
             accelerator.print(
                 f"[RESUME] Resuming from step {initial_step} at Epoch {epoch_to_start + 1} "
@@ -2190,9 +2184,7 @@ class NetworkTrainer:
                 accelerator.print(
                     f"[RESUME] Skipping first {batches_to_skip_first_epoch} batches of epoch {epoch + 1} to prevent duplicate training."
                 )
-                epoch_dataloader = accelerator.skip_first_batches(
-                    train_dataloader, num_batches=batches_to_skip_first_epoch
-                )
+                epoch_dataloader = accelerator.skip_first_batches(train_dataloader, num_batches=batches_to_skip_first_epoch)
                 start_step_idx = batches_to_skip_first_epoch
             else:
                 epoch_dataloader = train_dataloader
@@ -2263,7 +2255,7 @@ class NetworkTrainer:
                         progress_bar.reset()  # exclude first step from progress bar, because it may take long due to initializations
                         progress_bar.initial = progress_bar.n + 1
                         progress_bar.first_step_skipped = True
-                        
+
                     progress_bar.update(1)
                     global_step += 1
 
@@ -2321,7 +2313,7 @@ class NetworkTrainer:
                             )
                             accelerator.print(
                                 f"\n[INTERRUPT] State saved successfully to:\n  {state_dir}\n"
-                                f"[INTERRUPT] To resume training from this exact step, specify:\n  resume = \"{state_dir}\"\n"
+                                f'[INTERRUPT] To resume training from this exact step, specify:\n  resume = "{state_dir}"\n'
                             )
                         accelerator.wait_for_everyone()
                         accelerator.end_training()
@@ -2346,7 +2338,16 @@ class NetworkTrainer:
 
                 if len(accelerator.trackers) > 0:
                     logs = self.generate_step_logs(
-                        args, current_loss, avr_loss, lr_scheduler, lr_descriptions, optimizer, keys_scaled, mean_norm, maximum_norm, batch_type_code
+                        args,
+                        current_loss,
+                        avr_loss,
+                        lr_scheduler,
+                        lr_descriptions,
+                        optimizer,
+                        keys_scaled,
+                        mean_norm,
+                        maximum_norm,
+                        batch_type_code,
                     )
                     logs.update(loss_metrics)
                     logs.update(grad_metrics)

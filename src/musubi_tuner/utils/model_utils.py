@@ -239,7 +239,7 @@ def create_cpu_offloading_wrapper(func: Callable, device: torch.device) -> Calla
     def wrapper(orig_func: Callable) -> Callable:
         def custom_forward(*inputs):
             nonlocal device, orig_func
-            
+
             # 1. H2D: Move inputs to device (fast async if pinned)
             cuda_inputs = []
             for inp in inputs:
@@ -247,9 +247,9 @@ def create_cpu_offloading_wrapper(func: Callable, device: torch.device) -> Calla
                     cuda_inputs.append(inp.to(device, non_blocking=True))
                 else:
                     cuda_inputs.append(to_device(inp, device))
-            
+
             outputs = orig_func(*cuda_inputs)
-            
+
             # 2. D2H: Move outputs to PyTorch's native pinned memory pool (bypasses OS malloc)
             def to_cpu_pinned(x):
                 if isinstance(x, torch.Tensor) and x.device.type != "cpu":

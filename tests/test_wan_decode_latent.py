@@ -78,10 +78,7 @@ def test_batch_decode_loop_shares_single_vae():
     shared_vae = MagicMock()
     shared_vae.decode.return_value = torch.zeros(1, 3, 5, 16, 16)
 
-    prompt_args_list = [
-        argparse.Namespace(device="cpu", vae_dtype="bfloat16", trim_tail_frames=0)
-        for _ in range(3)
-    ]
+    prompt_args_list = [argparse.Namespace(device="cpu", vae_dtype="bfloat16", trim_tail_frames=0) for _ in range(3)]
     latents = [torch.randn(1, 16, 5, 2, 2) for _ in range(3)]
     fake_cfg = MagicMock()
 
@@ -108,8 +105,10 @@ def test_save_output_propagates_vae():
     fake_vae = MagicMock()
     dummy_latent = torch.randn(16, 5, 2, 2)
 
-    with patch("musubi_tuner.wan_generate_video.decode_latent") as mock_decode, \
-         patch("musubi_tuner.wan_generate_video.save_video") as mock_save_video:
+    with (
+        patch("musubi_tuner.wan_generate_video.decode_latent") as mock_decode,
+        patch("musubi_tuner.wan_generate_video.save_video") as mock_save_video,
+    ):
         mock_decode.return_value = torch.zeros(3, 5, 16, 16)
 
         save_output(

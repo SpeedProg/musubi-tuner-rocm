@@ -95,13 +95,18 @@ def test_fp8_cpu_offloading_wrapper_backward(fp8_dtype_str):
 
 def test_parser_activation_checkpointing_fp8_args():
     parser = setup_parser_common()
-    args = parser.parse_args([
-        "--dataset_config", "x.toml",
-        "--dit", "x.safetensors",
-        "--gradient_checkpointing",
-        "--activation_checkpointing_fp8",
-        "--activation_checkpointing_fp8_dtype", "e5m2",
-    ])
+    args = parser.parse_args(
+        [
+            "--dataset_config",
+            "x.toml",
+            "--dit",
+            "x.safetensors",
+            "--gradient_checkpointing",
+            "--activation_checkpointing_fp8",
+            "--activation_checkpointing_fp8_dtype",
+            "e5m2",
+        ]
+    )
     assert args.activation_checkpointing_fp8 is True
     assert args.activation_checkpointing_fp8_dtype == "e5m2"
 
@@ -169,5 +174,3 @@ def test_wan_rmsnorm():
     assert out.shape == x.shape
     assert out.dtype == torch.bfloat16
     assert not torch.isnan(out).any()
-
-

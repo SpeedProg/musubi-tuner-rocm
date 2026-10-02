@@ -83,7 +83,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--disable_numpy_memmap", action="store_true", help="Disable numpy memmap when loading safetensors. Default is False."
     )
-    parser.add_argument("--split_attn", action="store_true", help="Enable head-chunked split attention to bound peak activation memory.")
+    parser.add_argument(
+        "--split_attn", action="store_true", help="Enable head-chunked split attention to bound peak activation memory."
+    )
     parser.add_argument("--vae", type=str, default=None, help="VAE checkpoint path")
     parser.add_argument("--vae_dtype", type=str, default=None, help="data type for VAE, default is bfloat16")
     parser.add_argument("--vae_cache_cpu", action="store_true", help="cache features in VAE on CPU")
@@ -244,8 +246,12 @@ def parse_args() -> argparse.Namespace:
     )
     setup_parser_compile(parser)
 
-    parser.add_argument("--save_boundary_latents", type=str, default=None, help="Save intermediate boundary latent after high-noise stage")
-    parser.add_argument("--load_boundary_latents", type=str, default=None, help="Load intermediate boundary latent to skip high-noise stage")
+    parser.add_argument(
+        "--save_boundary_latents", type=str, default=None, help="Save intermediate boundary latent after high-noise stage"
+    )
+    parser.add_argument(
+        "--load_boundary_latents", type=str, default=None, help="Load intermediate boundary latent to skip high-noise stage"
+    )
 
     # New arguments for batch and interactive modes
     parser.add_argument("--from_file", type=str, default=None, help="Read prompts from a file")
@@ -584,9 +590,7 @@ def load_dit_models(
         List[WanModel]: loaded DiT models. If args.dit_high_noise is specified, returns a list with two models: high noise and low noise.
     """
     skip_high_noise = bool(args.load_boundary_latents and os.path.exists(args.load_boundary_latents))
-    use_high_model = (
-        args.dit_high_noise is not None and len(args.dit_high_noise) > 0 and not skip_high_noise
-    )
+    use_high_model = args.dit_high_noise is not None and len(args.dit_high_noise) > 0 and not skip_high_noise
     if use_high_model and args.lazy_loading:
         logger.info("Using lazy loading")
         return [None, None]  # lazy loading will load models on demand
@@ -1476,7 +1480,9 @@ def run_sampling(
                     "latent": latent.detach().cpu(),
                     "step_index": i,
                     "t": t,
-                    "scheduler_model_outputs": [mo.detach().cpu() for mo in getattr(scheduler, "model_outputs", [])] if hasattr(scheduler, "model_outputs") else None,
+                    "scheduler_model_outputs": [mo.detach().cpu() for mo in getattr(scheduler, "model_outputs", [])]
+                    if hasattr(scheduler, "model_outputs")
+                    else None,
                     "scheduler_timestep_list": getattr(scheduler, "timestep_list", None),
                 }
                 torch.save(boundary_state, args.save_boundary_latents)

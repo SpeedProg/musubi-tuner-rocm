@@ -208,7 +208,6 @@ def _add_training_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
-
         "--gradient_accumulation_steps",
         type=int,
         default=1,

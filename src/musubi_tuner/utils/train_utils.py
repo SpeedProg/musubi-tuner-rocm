@@ -79,11 +79,7 @@ def load_resume_info(
                 data = json.load(f)
             global_step = int(data.get("global_step", 0))
             epoch = int(data.get("epoch", 0)) if "epoch" in data else None
-            completed_batches = (
-                int(data.get("completed_batches_in_epoch", 0))
-                if "completed_batches_in_epoch" in data
-                else None
-            )
+            completed_batches = int(data.get("completed_batches_in_epoch", 0)) if "completed_batches_in_epoch" in data else None
             logger.info(
                 f"Loaded resume info from manifest: step={global_step}, epoch={epoch}, completed_batches={completed_batches}"
             )
@@ -105,9 +101,7 @@ def load_resume_info(
         epoch_no = int(epoch_match.group(1))
         if num_update_steps_per_epoch is not None and num_update_steps_per_epoch > 0:
             step_no = epoch_no * num_update_steps_per_epoch
-            logger.info(
-                f"Extracted epoch={epoch_no} (step={step_no}) from resume directory name '{dir_name}'"
-            )
+            logger.info(f"Extracted epoch={epoch_no} (step={step_no}) from resume directory name '{dir_name}'")
             return step_no, epoch_no, 0
         logger.info(f"Extracted epoch={epoch_no} from resume directory name '{dir_name}'")
         return 0, epoch_no, 0
@@ -331,4 +325,3 @@ def resolve_save_dtype(save_precision: str | None, full_fp16: bool = False, full
     if full_bf16:
         return torch.bfloat16
     return torch.float32
-

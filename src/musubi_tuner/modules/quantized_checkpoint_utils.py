@@ -51,17 +51,17 @@ class QuantizeActivationFP8(torch.autograd.Function):
                 fp8_max = 448.0
             else:
                 fp8_max = 57344.0
-            
+
             scale = amax / fp8_max
             fp8_tensor = (tensor.float() / scale.clamp(min=1e-12)).to(fp8_dtype)
             scale_f32 = scale.to(torch.float32)
-            
+
         ctx.save_for_backward(scale_f32)
         return fp8_tensor, scale_f32
 
     @staticmethod
     def backward(ctx, grad_fp8_tensor, grad_scale_f32):
-        scale_f32, = ctx.saved_tensors
+        (scale_f32,) = ctx.saved_tensors
         grad_tensor = None
         if ctx.needs_input_grad[0]:
             grad_tensor = grad_fp8_tensor.float() / scale_f32
@@ -99,9 +99,7 @@ def dequantize_activation(fp8_tensor: torch.Tensor, scale: torch.Tensor, target_
 
 def _is_quantizable(t: Any) -> bool:
     """Return True if t is a float tensor that can be quantized."""
-    return isinstance(t, torch.Tensor) and t.is_floating_point() and t.dtype in (
-        torch.float16, torch.bfloat16, torch.float32
-    )
+    return isinstance(t, torch.Tensor) and t.is_floating_point() and t.dtype in (torch.float16, torch.bfloat16, torch.float32)
 
 
 def create_fp8_checkpoint_wrapper(func: Callable, fp8_dtype_str: str) -> Callable:
@@ -226,41 +224,43 @@ def create_fp8_cpu_offloading_wrapper(func: Callable, device: torch.device, fp8_
 
     return wrapper
 
+
 import contextlib
+
 
 @contextlib.contextmanager
 def fp8_cpu_offload_saved_tensors(fp8_dtype_str="e4m3", device=None):
     fp8_dtype = _get_fp8_dtype(fp8_dtype_str)
-    
+
     def pack_hook(tensor):
         if tensor.dtype not in (torch.float32, torch.float16, torch.bfloat16):
             return tensor.cpu()
-            
+
         with torch.no_grad():
             amax = tensor.abs().float().max().clamp(min=1e-12)
             fp8_max = 448.0 if fp8_dtype == torch.float8_e4m3fn else 57344.0
             scale = amax / fp8_max
             fp8_tensor = (tensor.float() / scale.clamp(min=1e-12)).to(fp8_dtype)
-            
+
             # Offload to CPU Pinned memory
-            fp8_cpu = torch.empty_like(fp8_tensor, device='cpu', pin_memory=True)
+            fp8_cpu = torch.empty_like(fp8_tensor, device="cpu", pin_memory=True)
             fp8_cpu.copy_(fp8_tensor, non_blocking=True)
             scale_cpu = scale.cpu()
-            
+
         return (fp8_cpu, scale_cpu, tensor.dtype)
-        
+
     def unpack_hook(packed):
         if not isinstance(packed, tuple) or len(packed) != 3:
             return packed.to(device, non_blocking=True) if hasattr(packed, "to") else packed
-            
+
         fp8_cpu, scale_cpu, orig_t_dtype = packed
-        
+
         with torch.no_grad():
             fp8_gpu = fp8_cpu.to(device, non_blocking=True)
             scale_gpu = scale_cpu.to(device, non_blocking=True)
             dequantized = (fp8_gpu.float() * scale_gpu).to(orig_t_dtype)
-            
+
         return dequantized
-        
+
     with torch.autograd.graph.saved_tensors_hooks(pack_hook, unpack_hook):
         yield

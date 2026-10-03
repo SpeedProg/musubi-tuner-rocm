@@ -1333,7 +1333,7 @@ def process_interactive(args: argparse.Namespace) -> None:
     print("Interactive mode. Enter prompts (Ctrl+D or Ctrl+Z (Windows) to exit):")
 
     try:
-        import prompt_toolkit  # type: ignore
+        import prompt_toolkit  # type: ignore[import]
     except ImportError:
         logger.warning("prompt_toolkit not found. Using basic input instead.")
         prompt_toolkit = None

@@ -442,7 +442,7 @@ def encode_datasets_framepack(datasets: list[BaseDataset], encode: callable, arg
         logger.info(f"Encoding dataset [{i}]")
         all_latent_cache_paths = []
         for _, batch in tqdm(dataset.retrieve_latent_cache_batches(num_workers)):
-            batch: list[ItemInfo] = batch  # type: ignore
+            batch: list[ItemInfo] = batch  # type: ignore[assignment]
 
             # make sure content has 3 channels
             for item in batch:

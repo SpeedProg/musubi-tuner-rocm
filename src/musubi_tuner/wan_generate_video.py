@@ -595,7 +595,18 @@ def load_dit_models(
         logger.info("Using lazy loading")
         return [None, None]  # lazy loading will load models on demand
 
-    model = load_dit_model(args, args.dit, args.lora_weight, args.lora_multiplier, config, device, dit_weight_dtype)
+    lora_weights = args.lora_weight
+    lora_multipliers = args.lora_multiplier
+    if not use_high_model and not skip_high_noise and not lora_weights and args.lora_weight_high_noise:
+        # Decoupled high-noise passes load only the high DiT. They therefore
+        # have no dit_high_noise argument, but must still apply the high LoRA.
+        # Do not use this fallback for the subsequent low-noise pass, which
+        # loads an existing boundary latent and keeps the stock/low LoRA path.
+        logger.info("Applying high-noise LoRA to the single high-noise DiT")
+        lora_weights = args.lora_weight_high_noise
+        lora_multipliers = args.lora_multiplier_high_noise
+
+    model = load_dit_model(args, args.dit, lora_weights, lora_multipliers, config, device, dit_weight_dtype)
 
     if use_high_model:
         if args.offload_inactive_dit:

@@ -249,6 +249,8 @@ def create_cpu_offloading_wrapper(func: Callable, device: torch.device) -> Calla
                     cuda_inputs.append(to_device(inp, device))
 
             outputs = orig_func(*cuda_inputs)
+            if torch.device(device).type != "cuda":
+                return to_cpu(outputs)
 
             # 2. D2H: Move outputs to PyTorch's native pinned memory pool (bypasses OS malloc)
             def to_cpu_pinned(x):

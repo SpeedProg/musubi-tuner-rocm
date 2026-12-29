@@ -1,3 +1,28 @@
+# Musubi Tuner for AMD ROCm
+
+> **This is a fork of [kohya-ss/musubi-tuner](https://github.com/kohya-ss/musubi-tuner)** with fixes for training
+> Wan 2.2 LoRAs on AMD cards. It is not an official version: please report problems with this fork here and not to the
+> original project. The rest of this README comes from the original.
+>
+> **Status:** tested on one AMD card with 20 GB (RDNA3, gfx1100) with Wan 2.2 14B text-to-video. Other AMD cards, other
+> models and NVIDIA cards are untested.
+>
+> **What differs from the original:**
+>
+> - **No NaN values on ROCm:** tensors are made contiguous before attention, feed-forward and output layers.
+> - **Less memory:** split attention works on groups of heads, and `--activation_checkpointing_fp8` stores activations
+>   for gradient checkpointing in FP8. `wan_generate_video.py` also has `--split_attn`.
+> - **Faster on ROCm:** RoPE uses float32 instead of float64, RMSNorm uses PyTorch's own kernel, and the GPU cache is
+>   not emptied during training. Results therefore differ slightly from the original.
+> - **Stop and resume:** create the file `.stop_training` in the output folder (or press Ctrl+C) to finish the step and
+>   save the state. `--resume` continues at that step instead of starting to count from 0.
+> - **Batch generation:** each line of `--from_file` can have its own `--save_path`, and the latents between the
+>   high-noise and low-noise model can be saved and loaded (`--save_boundary_latents`, `--load_boundary_latents`).
+> - **Progress:** the training log shows the loss of each step and whether it was an image or a video.
+>
+> Details of the ROCm fixes: [docs/ROCM_WORKAROUND_CHANGELOG.md](./docs/ROCM_WORKAROUND_CHANGELOG.md).
+> Versions are named after the original version, such as `v0.3.6-rocm.1`.
+
 # Musubi Tuner
 
 [English](./README.md) | [日本語](./README.ja.md)
@@ -281,27 +306,6 @@ Training and inference procedures vary significantly by architecture. Please ref
 
 ## Miscellaneous
 
-### AMD ROCm / RDNA3 fork notes
-
-This fork (`rocm-nan-fix-minimal` branch) carries minimal, targeted fixes for
-AMD ROCm (RDNA3 / gfx1100, tested on a 20 GB RX 7900 XTX-class GPU) stability
-and memory bugs encountered while training Wan 2.2 LoRAs:
-
-- Explicit contiguity in cross-attention / head projections to bypass ROCm
-  implicit-broadcast and MIOpen GEMM workspace corruption (NaN poisoning)
-- RoPE with float32 complex arithmetic and fused `WanRMSNorm`
-- Head-chunked split-attention and FP8 fast dequantization paths for lower VRAM use
-- FP8 quantized activation checkpointing (e4m3/e5m2) via a custom autograd function
-- Offload event reuse + pinned-memory transfer optimizations
-- Graceful training interruption with deterministic mid-epoch resumption
-  (sentinel file `output/.stop_training`, state saved at step boundaries)
-- `--split_attn` CLI flag for `wan_generate_video.py`, boundary latent caching,
-  batch overrides, and VAE instance reuse across batch video decoding
-
-The full investigation history is documented in
-[docs/ROCM_WORKAROUND_CHANGELOG.md](./docs/ROCM_WORKAROUND_CHANGELOG.md),
-which correlates each fix iteration with trainer log versions.
-
 ### SageAttention Installation
 
 sdbsd has provided a Windows-compatible SageAttention implementation and pre-built wheels here:  https://github.com/sdbds/SageAttention-for-windows. After installing triton, if your Python, PyTorch, and CUDA versions match, you can download and install the pre-built wheel from the [Releases](https://github.com/sdbds/SageAttention-for-windows/releases) page. Thanks to sdbsd for this contribution.
@@ -364,3 +368,5 @@ Code under the `frame_pack` directory is modified from [FramePack](https://githu
 Code in `modules/convrot_int8_kernels.py` is modified from [comfy-kitchen](https://github.com/Comfy-Org/comfy-kitchen) (in turn derived from dxqb/OneTrainer and ComfyUI-Flux2-INT8). The license is under the Apache License 2.0.
 
 Other code is under the Apache License 2.0. Some code is copied and modified from Diffusers.
+
+The [LICENSE](./LICENSE) file of this fork contains the Apache License 2.0. It does not apply to the HunyuanVideo directories named above.

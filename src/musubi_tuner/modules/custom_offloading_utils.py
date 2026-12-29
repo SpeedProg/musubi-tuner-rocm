@@ -17,8 +17,9 @@ def _clean_memory_on_device(device: torch.device):
     gc.collect()
 
     # device may "cuda" or "cuda:0", so we need to check the type of device
-    if device.type == "cuda":
-        pass  # torch.cuda.empty_cache()
+    # ROCm keeps its cache: emptying it makes training slower and slower
+    if device.type == "cuda" and torch.version.hip is None:
+        torch.cuda.empty_cache()
     if device.type == "xpu":
         torch.xpu.empty_cache()
     if device.type == "mps":

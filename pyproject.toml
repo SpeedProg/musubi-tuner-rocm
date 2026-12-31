@@ -1,7 +1,7 @@
 [project]
 name = "musubi-tuner"
-version = "0.3.6"
-description = "Musubi Tuner by kohya_ss"
+version = "0.3.6+rocm.1"
+description = "Musubi Tuner by kohya_ss, fork with fixes for AMD ROCm"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

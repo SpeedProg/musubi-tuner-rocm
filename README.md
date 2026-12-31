@@ -23,7 +23,7 @@
 > - **Progress:** the training log shows the loss of each step and whether it was an image or a video.
 >
 > Details of the ROCm fixes: [docs/ROCM_WORKAROUND_CHANGELOG.md](./docs/ROCM_WORKAROUND_CHANGELOG.md).
-> Versions are named after the original version, such as `v0.3.6-rocm.1`.
+> Versions are named after the original version: tag `v0.3.6-rocm.1` is version `0.3.6+rocm.1` in `pip list`.
 
 # Musubi Tuner
 

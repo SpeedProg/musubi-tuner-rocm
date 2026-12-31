@@ -4,8 +4,9 @@
 > Wan 2.2 LoRAs on AMD cards. It is not an official version: please report problems with this fork here and not to the
 > original project. The rest of this README comes from the original.
 >
-> **Status:** tested on one AMD card with 20 GB (RDNA3, gfx1100) with Wan 2.2 14B text-to-video. Other AMD cards, other
-> models and NVIDIA cards are untested.
+> **Status:** `v0.3.4-rocm.1` is tested on one AMD card with 20 GB (RDNA3, gfx1100) with Wan 2.2 14B text-to-video. The
+> branch `rocm` is merged with upstream v0.3.6. It passes the automatic tests, but has not been tested on a GPU yet.
+> Other AMD cards, other models and NVIDIA cards are untested.
 >
 > **What differs from the original:**
 >
@@ -47,6 +48,7 @@
     - [Documentation](#documentation)
   - [Installation](#installation)
     - [pip based installation](#pip-based-installation)
+    - [AMD cards (Linux)](#amd-cards-linux)
     - [Windows on ARM64](#windows-on-arm64)
     - [uv based installation](#uv-based-installation-experimental)
     - [Linux/MacOS](#linuxmacos)
@@ -233,6 +235,19 @@ Optional dependencies for additional features:
 ```bash
 pip install ascii-magic matplotlib tensorboard prompt-toolkit
 ```
+
+### AMD cards (Linux)
+
+Install PyTorch for ROCm instead of CUDA, then run `pip install -e .` as above. This fork is used with a nightly version
+of PyTorch 2.16 for ROCm 10.1 and `bitsandbytes` 0.50.2:
+
+```bash
+pip install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/rocm10.1
+pip install -e . "bitsandbytes==0.50.2"
+```
+
+For training, set `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.8`. Do not use `expandable_segments:True`: it
+caused out-of-memory errors on ROCm.
 
 ### Windows on ARM64
 

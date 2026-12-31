@@ -50,3 +50,11 @@ This document tracks all code changes related to fixing ROCm stability bugs in t
 ## v1.9 (AMD only)
 - **Change**: `torch.cuda.empty_cache()` is skipped only on ROCm. Before, this fork skipped it on NVIDIA cards too.
 - **Effect**: No change on ROCm. On NVIDIA, memory is cleaned as in upstream.
+
+## RoPE in float32 (since v1.6)
+- **Change**: RoPE is applied in float32 (`complex64`) instead of float64 (`complex128`). The position table is still calculated in float64 and then converted.
+- **Reason**: On ROCm 7.14 with PyTorch 2.13, training crashed or produced `NaN` at step 1 or 2 in the `complex128` multiplication of RoPE. v1.6 first replaced it with real cos/sin math in float32. The current `complex64` version came later, because it is also faster than float64.
+- **Other projects** also apply RoPE for Wan in float32:
+  - [diffusers](https://github.com/huggingface/diffusers/blob/main/src/diffusers/models/transformers/transformer_wan.py) and [ComfyUI](https://github.com/comfyanonymous/ComfyUI/blob/master/comfy/ldm/flux/math.py) calculate the table in float64 and store it in float32.
+  - [diffusion-pipe](https://github.com/tdrussell/diffusion-pipe/commit/f72ee211) changed from float64 to float32 and measured "very nearly 0 change in initial validation loss".
+- **Speed**: [pytorch/pytorch#202831](https://github.com/pytorch/pytorch/issues/202831) has timings of this calculation in both precisions on NVIDIA cards.

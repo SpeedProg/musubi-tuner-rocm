@@ -12,8 +12,9 @@
 > - **No NaN values on ROCm:** tensors are made contiguous before attention, feed-forward and output layers.
 > - **Less memory:** split attention works on groups of heads, and `--activation_checkpointing_fp8` stores activations
 >   for gradient checkpointing in FP8. `wan_generate_video.py` also has `--split_attn`.
-> - **Faster on ROCm:** RoPE uses float32 instead of float64, RMSNorm uses PyTorch's own kernel, and the GPU cache is
->   not emptied during training. Results therefore differ slightly from the original.
+> - **Faster on ROCm:** RoPE uses float32 instead of float64 (float64 also caused NaN values on ROCm 7.14), RMSNorm uses
+>   PyTorch's own kernel, and the GPU cache is not emptied during training. Results therefore differ slightly from the
+>   original.
 > - **Stop and resume:** create the file `.stop_training` in the output folder (or press Ctrl+C) to finish the step and
 >   save the state. `--resume` continues at that step instead of starting to count from 0.
 > - **Batch generation:** each line of `--from_file` can have its own `--save_path`, and the latents between the

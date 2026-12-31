@@ -4,9 +4,8 @@
 > Wan 2.2 LoRAs on AMD cards. It is not an official version: please report problems with this fork here and not to the
 > original project. The rest of this README comes from the original.
 >
-> **Status:** `v0.3.4-rocm.1` is tested on one AMD card with 20 GB (RDNA3, gfx1100) with Wan 2.2 14B text-to-video. The
-> branch `rocm` is merged with upstream v0.3.6. It passes the automatic tests, but has not been tested on a GPU yet.
-> Other AMD cards, other models and NVIDIA cards are untested.
+> **Status:** tested on one AMD card with 20 GB (RDNA3, gfx1100) with Wan 2.2 14B text-to-video: LoRA training, stop and
+> resume, and video generation. Other AMD cards, other models and NVIDIA cards are untested.
 >
 > **What differs from the original:**
 >

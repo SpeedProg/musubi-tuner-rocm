@@ -3,7 +3,7 @@ name: Ruff Lint
 on:
   pull_request:
     branches:
-      - main
+      - master
   push:
     paths:
       - "src/musubi_tuner/**/*.py"
